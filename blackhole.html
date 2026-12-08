@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Black Hole — Three.js</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; }
+  #hint {
+    position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+    color: #ffb27a; font: 13px/1.4 system-ui, sans-serif; opacity: .5;
+    letter-spacing: .05em; pointer-events: none; user-select: none;
+  }
+</style>
+</head>
+<body>
+<div id="hint">drag to orbit · scroll to zoom</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+// ---- scene / camera / renderer ----------------------------------------
+const scene = new THREE.Scene();
+
+const camera = new THREE.PerspectiveCamera(
+  55, window.innerWidth / window.innerHeight, 0.1, 2000
+);
+camera.position.set(0, 22, 46);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.autoRotate = true;
+controls.autoRotateSpeed = 0.3;
+controls.minDistance = 20;
+controls.maxDistance = 140;
+
+// ---- bloom post-processing (the cinematic glow) -----------------------
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(
+  new THREE.Vector2(window.innerWidth, window.innerHeight),
+  1.3,   // strength
+  0.6,   // radius
+  0.0    // threshold (0 = everything blooms)
+);
+composer.addPass(bloom);
+
+// ---- the event horizon (the black core) -------------------------------
+// A pure-black sphere. Light bends AROUND it -> the dark hole in the middle.
+const horizon = new THREE.Mesh(
+  new THREE.SphereGeometry(6, 64, 64),
+  new THREE.MeshBasicMaterial({ color: 0x000000 })
+);
+scene.add(horizon);
+
+// A faint glowing ring hugging the horizon -> the "photon ring" halo
+const photonRing = new THREE.Mesh(
+  new THREE.RingGeometry(6.1, 7.4, 128),
+  new THREE.MeshBasicMaterial({
+    color: 0xffd9a0, side: THREE.DoubleSide,
+    transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending
+  })
+);
+photonRing.rotation.x = Math.PI / 2;   // lay it flat into the disk plane
+scene.add(photonRing);
+
+// ---- the accretion disk (orbiting particles) --------------------------
+const COUNT = 60000;
+const positions = new Float32Array(COUNT * 3);
+const colors    = new Float32Array(COUNT * 3);
+
+// per-particle orbital data so we can spin them each frame
+const radius = new Float32Array(COUNT);
+const angle  = new Float32Array(COUNT);
+const speed  = new Float32Array(COUNT);
+
+const INNER = 8, OUTER = 34;
+
+const hot  = new THREE.Color(0xfff2cc);  // near the hole: white-hot
+const mid  = new THREE.Color(0xff8a3d);  // orange
+const cool = new THREE.Color(0x8a1e5a);  // outer: deep magenta
+
+for (let i = 0; i < COUNT; i++) {
+  // bias toward the inner edge (denser, brighter core) with a sqrt curve
+  const rr = Math.sqrt(Math.random());
+  const r = INNER + (OUTER - INNER) * rr;
+  const a = Math.random() * Math.PI * 2;
+
+  radius[i] = r;
+  angle[i]  = a;
+  // inner orbits faster (fake Kepler): speed ~ 1/sqrt(r)
+  speed[i]  = 0.6 / Math.sqrt(r);
+
+  // thin disk: little vertical scatter, thinner toward the inside
+  const thickness = 0.6 + (r - INNER) * 0.12;
+  const y = (Math.random() - 0.5) * thickness;
+
+  positions[i*3+0] = Math.cos(a) * r;
+  positions[i*3+1] = y;
+  positions[i*3+2] = Math.sin(a) * r;
+
+  // colour by radius: hot -> mid -> cool
+  const f = (r - INNER) / (OUTER - INNER);
+  const col = f < 0.5
+    ? hot.clone().lerp(mid, f / 0.5)
+    : mid.clone().lerp(cool, (f - 0.5) / 0.5);
+  colors[i*3+0] = col.r;
+  colors[i*3+1] = col.g;
+  colors[i*3+2] = col.b;
+}
+
+const diskGeo = new THREE.BufferGeometry();
+diskGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+diskGeo.setAttribute('color',    new THREE.BufferAttribute(colors, 3));
+
+const diskMat = new THREE.PointsMaterial({
+  size: 0.22,
+  vertexColors: true,
+  transparent: true,
+  opacity: 0.95,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+});
+
+const disk = new THREE.Points(diskGeo, diskMat);
+disk.rotation.x = 0.32;   // tilt the whole disk for that dramatic angle
+scene.add(disk);
+photonRing.rotation.x = Math.PI / 2 + 0.32;  // match the tilt (approx)
+
+// ---- background starfield ---------------------------------------------
+const starCount = 3000;
+const starPos = new Float32Array(starCount * 3);
+for (let i = 0; i < starCount; i++) {
+  // scatter on a big sphere shell around everything
+  const v = new THREE.Vector3()
+    .randomDirection()
+    .multiplyScalar(300 + Math.random() * 400);
+  starPos[i*3+0] = v.x; starPos[i*3+1] = v.y; starPos[i*3+2] = v.z;
+}
+const starGeo = new THREE.BufferGeometry();
+starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+const stars = new THREE.Points(starGeo,
+  new THREE.PointsMaterial({ color: 0xffffff, size: 0.7, sizeAttenuation: true }));
+scene.add(stars);
+
+// ---- animate: spin every particle along its orbit ---------------------
+const pos = diskGeo.attributes.position.array;
+function animate() {
+  requestAnimationFrame(animate);
+
+  for (let i = 0; i < COUNT; i++) {
+    angle[i] += speed[i] * 0.04;           // advance the orbit
+    const r = radius[i];
+    pos[i*3+0] = Math.cos(angle[i]) * r;
+    pos[i*3+2] = Math.sin(angle[i]) * r;   // y stays as set
+  }
+  diskGeo.attributes.position.needsUpdate = true;
+
+  stars.rotation.y += 0.0002;
+  controls.update();
+  composer.render();                        // render THROUGH bloom
+}
+animate();
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  composer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+</body>
+</html>
